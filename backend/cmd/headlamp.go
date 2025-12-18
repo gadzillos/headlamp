@@ -1224,12 +1224,13 @@ func getHelmHandler(c *HeadlampConfig, w http.ResponseWriter, r *http.Request) (
 // This check is to prevent access except for from the app.
 // The app sets HEADLAMP_BACKEND_TOKEN, and gives the token to the frontend.
 func (c *HeadlampConfig) checkHeadlampBackendToken(w http.ResponseWriter, r *http.Request) error {
-	if c.UseInCluster {
+	backendTokenEnv := os.Getenv("HEADLAMP_BACKEND_TOKEN")
+
+	if backendTokenEnv == "" {
 		return nil
 	}
 
 	backendToken := r.Header.Get("X-HEADLAMP_BACKEND-TOKEN")
-	backendTokenEnv := os.Getenv("HEADLAMP_BACKEND_TOKEN")
 
 	if backendToken != backendTokenEnv || backendTokenEnv == "" {
 		http.Error(w, "access denied", http.StatusForbidden)

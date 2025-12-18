@@ -155,6 +155,10 @@ func (c *HeadlampConfig) handleStatelessReq(r *http.Request, kubeConfig string) 
 func (c *HeadlampConfig) parseKubeConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
+	if err := c.checkHeadlampBackendToken(w, r); err != nil {
+		return
+	}
+
 	// Create a variable to store the decoded JSON data
 	var kubeconfigReq KubeconfigRequest
 
@@ -250,6 +254,11 @@ func (c *HeadlampConfig) getContextKeyForRequest(r *http.Request) (string, error
 	kubeConfig := r.Header.Get("KUBECONFIG")
 
 	if kubeConfig != "" && c.EnableDynamicClusters {
+		userID := strings.TrimSpace(r.Header.Get("X-HEADLAMP-USER-ID"))
+		if userID == "" {
+			return "", fmt.Errorf("missing X-HEADLAMP-USER-ID for dynamic cluster request")
+		}
+
 		// if kubeConfig is set and dynamic clusters are enabled then handle stateless cluster requests
 		key, err := c.handleStatelessReq(r, kubeConfig)
 		if err != nil {
