@@ -176,6 +176,39 @@ func TestStatelessClusterApiRequest(t *testing.T) {
 	}
 }
 
+func TestStatelessClusterApiRequestRequiresUserID(t *testing.T) {
+	kubeConfigByte, err := os.ReadFile("./headlamp_testdata/kubeconfig")
+	require.NoError(t, err)
+
+	kubeConfig := base64.StdEncoding.EncodeToString(kubeConfigByte)
+
+	cache := cache.New[interface{}]()
+	kubeConfigStore := kubeconfig.NewContextStore()
+	c := HeadlampConfig{
+		HeadlampCFG: &headlampconfig.HeadlampCFG{
+			UseInCluster:          false,
+			KubeConfigPath:        "",
+			EnableDynamicClusters: true,
+			KubeConfigStore:       kubeConfigStore,
+		},
+		cache:            cache,
+		telemetryConfig:  GetDefaultTestTelemetryConfig(),
+		telemetryHandler: &telemetry.RequestHandler{},
+	}
+
+	handler := createHeadlampHandler(&c)
+	requestPath := "/clusters/minikube/version/"
+	req, err := http.NewRequest("GET", requestPath, nil) //nolint:noctx
+	require.NoError(t, err)
+
+	req.Header.Add("KUBECONFIG", kubeConfig)
+
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+}
+
 func TestMarshalCustomObject(t *testing.T) {
 	// Create a mock runtime.Unknown object
 	mockInfo := &runtime.Unknown{

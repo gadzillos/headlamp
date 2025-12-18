@@ -142,6 +142,108 @@ type OidcConfig struct {
 	CACert *string
 }
 
+// extractExecValue returns the value for a flag that might be provided as
+// "--flag=value" or "--flag value" and whether the next argument should be
+// skipped (when the value is provided as the next token).
+func extractExecValue(arg string, flag string, args []string, idx int) (string, bool) {
+	if strings.HasPrefix(arg, flag+"=") {
+		return strings.TrimSpace(strings.TrimPrefix(arg, flag+"=")), false
+	}
+
+	if arg == flag && len(args) > idx+1 {
+		return strings.TrimSpace(args[idx+1]), true
+	}
+
+	return "", false
+}
+
+// oidcConfigFromExecProvider attempts to derive an OIDC configuration from an
+// exec-based authentication provider such as kubectl oidc-login.
+func oidcConfigFromExecProvider(execProvider *api.ExecConfig) (*OidcConfig, error) {
+	if execProvider == nil {
+		return nil, nil
+	}
+
+	var (
+		issuerURL    string
+		clientID     string
+		clientSecret string
+		scopes       []string
+		skipNext     bool
+		isOIDCExec   bool
+	)
+
+	for i := 0; i < len(execProvider.Args); i++ {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+
+		arg := execProvider.Args[i]
+
+		if arg == "oidc-login" || strings.Contains(arg, "oidc-login") {
+			isOIDCExec = true
+		}
+
+		if val, skip := extractExecValue(arg, "--oidc-issuer-url", execProvider.Args, i); val != "" {
+			issuerURL = strings.Trim(val, `"`)
+			skipNext = skip
+			isOIDCExec = true
+			continue
+		}
+
+		if val, skip := extractExecValue(arg, "--oidc-client-id", execProvider.Args, i); val != "" {
+			clientID = strings.Trim(val, `"`)
+			skipNext = skip
+			isOIDCExec = true
+			continue
+		}
+
+		if val, skip := extractExecValue(arg, "--oidc-client-secret", execProvider.Args, i); val != "" {
+			clientSecret = strings.Trim(val, `"`)
+			skipNext = skip
+			isOIDCExec = true
+			continue
+		}
+
+		if val, skip := extractExecValue(arg, "--oidc-extra-scope", execProvider.Args, i); val != "" {
+			for _, scope := range strings.Split(strings.Trim(val, `"`), ",") {
+				scope = strings.TrimSpace(scope)
+				if scope != "" {
+					scopes = append(scopes, scope)
+				}
+			}
+			skipNext = skip
+			isOIDCExec = true
+		}
+	}
+
+	if !isOIDCExec {
+		return nil, nil
+	}
+
+	if issuerURL == "" || clientID == "" {
+		return nil, fmt.Errorf("missing required OIDC exec parameters")
+	}
+
+	if len(scopes) == 0 {
+		scopes = []string{"profile", "email"}
+	}
+
+	return &OidcConfig{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		IdpIssuerURL: issuerURL,
+		Scopes:       scopes,
+	}, nil
+}
+
+// isExecOIDC reports whether the exec provider contains recognizable OIDC flags.
+func isExecOIDC(execProvider *api.ExecConfig) bool {
+	conf, err := oidcConfigFromExecProvider(execProvider)
+	return err == nil && conf != nil
+}
+
 // CustomObject represents the custom object that holds the HeadlampInfo regarding custom name.
 type CustomObject struct {
 	metav1.TypeMeta
@@ -327,6 +429,21 @@ func (c *Context) OidcConfig() (*OidcConfig, error) {
 		return c.OidcConf, nil
 	}
 
+	if c.AuthInfo != nil && c.AuthInfo.Exec != nil {
+		execOidcConfig, err := oidcConfigFromExecProvider(c.AuthInfo.Exec)
+		if err != nil {
+			return nil, err
+		}
+
+		if execOidcConfig != nil {
+			return execOidcConfig, nil
+		}
+	}
+
+	if c.AuthInfo == nil {
+		return nil, errors.New("authInfo is nil")
+	}
+
 	if c.AuthInfo.AuthProvider == nil {
 		return nil, errors.New("authProvider is nil")
 	}
@@ -441,8 +558,18 @@ func (c *Context) SetupProxy() error {
 
 // AuthType returns the authentication type for the context.
 func (c *Context) AuthType() string {
-	if (c.OidcConf != nil) || (c.AuthInfo != nil && c.AuthInfo.AuthProvider != nil) {
+	if c.OidcConf != nil {
 		return "oidc"
+	}
+
+	if c.AuthInfo != nil {
+		if c.AuthInfo.AuthProvider != nil {
+			return "oidc"
+		}
+
+		if isExecOIDC(c.AuthInfo.Exec) {
+			return "oidc"
+		}
 	}
 
 	return ""
@@ -939,6 +1066,15 @@ func convertToContext(contextName string, clientConfig *api.Config, source int, 
 		Cluster:     cluster,
 		AuthInfo:    authInfo,
 		Source:      source,
+	}
+
+	if authInfo != nil {
+		execOidcConfig, err := oidcConfigFromExecProvider(authInfo.Exec)
+		if err != nil {
+			return Context{}, fmt.Errorf("couldn't parse OIDC exec config: %w", err)
+		}
+
+		newContext.OidcConf = execOidcConfig
 	}
 
 	if !skipProxySetup {

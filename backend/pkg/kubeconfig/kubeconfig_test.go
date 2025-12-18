@@ -298,6 +298,56 @@ users:
 	})
 }
 
+func TestOIDCConfigWithExecProvider(t *testing.T) {
+	t.Run("exec_oidc_login", func(t *testing.T) {
+		kubeconfig := createTempKubeconfig(t, `apiVersion: v1
+clusters:
+- cluster:
+    server: https://127.0.0.1:6443
+  name: exec-oidc-cluster
+contexts:
+- context:
+    cluster: exec-oidc-cluster
+    user: exec-oidc-user
+  name: exec-oidc-context
+current-context: exec-oidc-context
+kind: Config
+users:
+- name: exec-oidc-user
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: kubectl
+      args:
+      - oidc-login
+      - get-token
+      - --oidc-issuer-url=https://issuer.example.com
+      - --oidc-client-id=test-client-id
+      - --oidc-client-secret=test-client-secret
+      - --oidc-extra-scope=profile
+      - --oidc-extra-scope=email`)
+
+		defer os.Remove(kubeconfig)
+
+		contexts, contextErrors, err := kubeconfig.LoadContextsFromFile(kubeconfig, kubeconfig.KubeConfig)
+		require.NoError(t, err)
+		require.Empty(t, contextErrors)
+		require.Len(t, contexts, 1)
+
+		context := contexts[0]
+		assert.Equal(t, "oidc", context.AuthType())
+
+		oidcConfig, err := context.OidcConfig()
+		require.NoError(t, err)
+		require.NotNil(t, oidcConfig)
+
+		assert.Equal(t, "test-client-id", oidcConfig.ClientID)
+		assert.Equal(t, "test-client-secret", oidcConfig.ClientSecret)
+		assert.Equal(t, "https://issuer.example.com", oidcConfig.IdpIssuerURL)
+		assert.Equal(t, []string{"profile", "email"}, oidcConfig.Scopes)
+	})
+}
+
 // createTempKubeconfig creates a temporary kubeconfig file for testing.
 func createTempKubeconfig(t *testing.T, content string) string {
 	t.Helper()
